@@ -1,5 +1,5 @@
 // Skier physics, tricks, gates and points. No drawing here, so it can be tested on its own.
-import { clamp, smooth } from './maps.js';
+import { clamp, smooth } from './maps.js?v=2';
 
 const G = 9.81, PI = Math.PI, TAU = PI * 2, DEG = 180 / PI;
 export const GRABS = { safety: 'Safety', mute: 'Mute', japan: 'Japan', tail: 'Tail' };
@@ -19,7 +19,7 @@ export class Skier {
       off: 0, offTo: 0, switchRide: false, grab: null, grabs: {}, wasSwitch: false,
       crash: 0, crashSpin: 0, rail: null, railT: 0, gate: 0, passed: 0, missed: 0, penalty: 0,
       score: 0, chain: 0, chainT: 0, tricks: [], history: {}, best: 0, slip: 0, edge: 0, brake: 0, impact: 0, topSpeed: 0, land: 0,
-      nx: 0, ny: 1, nd: 0, axis: null, pop: 0, butter: 0, buttering: false,
+      nx: 0, ny: 1, nd: 0, axis: null, pop: 0, butter: 0, buttering: false, twX: 0, twY: 0, carry: 0, tweak: 0,
     });
   }
 
@@ -33,7 +33,7 @@ export class Skier {
     this.nx = -gx / l; this.ny = 1 / l; this.nd = -gd / l;
   }
 
-  // input: { steer -1..1, brake, hold, tuck, butter, flip -1|0|1, axis cork|bio|flat, grab }
+  // input: { steer -1..1, brake, hold, tuck, butter, flip -1|0|1, axis cork|bio|flat, grab, twX, twY }
   step(dt, input) {
     if (this.running && !this.done) this.time += dt;
     this.chainT = Math.max(0, this.chainT - dt);
@@ -135,7 +135,7 @@ export class Skier {
     this.vy += v;
     this.y = Math.max(this.y, this.map.height(this.x, this.d) + 0.02);
     Object.assign(this, { mode: 'air', airT: 0, spin: 0, spinV: 0, flip: 0, flipV: 0, tilt: 0, corkMax: 0, axis: null, grab: null, grabs: {},
-      charge: 0, holding: false, wasSwitch: this.switchRide, grabV: null });
+      charge: 0, holding: false, wasSwitch: this.switchRide, carry: 0, tweak: 0 });
     if (v > 0) this.emit('jump');
   }
 
@@ -147,14 +147,18 @@ export class Skier {
     this.vx *= drag; this.vd *= drag;
     this.x += this.vx * dt; this.d += this.vd * dt; this.y += this.vy * dt;
 
-    const cork = !!input.axis, quick = 0.95 + 0.2 * this.pop, flipIn = cork ? 0 : clamp(input.flip || 0, -1, 1);
-    let spinIn = Math.abs(input.steer || 0) > 0.2 ? Math.sign(input.steer) : 0;
-    if (cork && !spinIn) spinIn = this.spin < 0 ? -1 : 1;
-    if (cork) this.axis ||= input.axis;                              // the axis is locked for the whole jump
-    // time left before landing, to help the skier straighten up
     const h = this.y - m.height(this.x, this.d);
     const rel = this.vy + this.vd * 0.18;
-    const tLand = h > 0 ? (rel + Math.sqrt(rel * rel + 2 * G * h)) / G : 0;
+    const tLand = h > 0 ? (rel + Math.sqrt(rel * rel + 2 * G * h)) / G : 0;      // time left before landing
+
+    // a cork, bio or flatspin keeps turning by itself when you let go of it to grab
+    const grabbing = input.grab && this.airT > 0.12;
+    if (input.axis) this.carry = 0.4;
+    else this.carry = grabbing && this.carry > 0 && tLand > 0.62 ? 0.4 : Math.max(0, this.carry - dt);
+    const cork = !!input.axis || (grabbing && this.carry > 0 && tLand > 0.62), quick = 0.95 + 0.2 * this.pop, flipIn = cork ? 0 : clamp(input.flip || 0, -1, 1);
+    let spinIn = Math.abs(input.steer || 0) > 0.2 ? Math.sign(input.steer) : 0;
+    if (cork && !spinIn) spinIn = this.spin + this.spinV * 0.2 < 0 ? -1 : 1;
+    if (input.axis) this.axis ||= input.axis;                              // the axis is locked for the whole jump
 
     this.spinV = ease(this.spinV, spinIn * (cork ? 6.3 : 5.6) * quick, spinIn ? 7 : 3.5, dt);
     this.flipV = ease(this.flipV, flipIn * 5.1 * quick, flipIn ? 7 : 3.5, dt);
@@ -167,7 +171,11 @@ export class Skier {
     }
     this.tilt = ease(this.tilt, cork ? 1.75 * Math.sign(this.spinV || 1) : 0, cork ? 4.5 : 5.5, dt);
     this.corkMax = Math.max(this.corkMax, Math.abs(this.tilt));
-    this.grab = input.grab && this.airT > 0.12 ? input.grab : null;
+    // moving the skis: they swing back in line just before landing
+    const free = tLand < 0.35 ? 0 : 1;
+    this.twX = ease(this.twX, clamp(input.twX || 0, -1, 1) * free, 10, dt); this.twY = ease(this.twY, clamp(input.twY || 0, -1, 1) * free, 10, dt);
+    this.grab = grabbing ? input.grab : null;
+    if (this.grab && Math.hypot(this.twX, this.twY) > 0.5) this.tweak += dt;
     if (this.grab) this.grabs[this.grab] = (this.grabs[this.grab] || 0) + dt;
     this.lean = ease(this.lean, 0, 5, dt);
     this.brake = ease(this.brake, 0, 6, dt); this.slip = 0; this.edge = 0;
@@ -242,6 +250,7 @@ export class Skier {
     if (this.wasSwitch) pts *= 1.2;
     let ng = 0;
     for (const g in this.grabs) if (this.grabs[g] > 0.18) { ng++; pts += 120 + 190 * Math.min(2.5, this.grabs[g]); name.push(GRABS[g]); }
+    if (ng && this.tweak > 0.15) pts += 150 + 150 * Math.min(1, this.tweak);   // the grab was tweaked
     if (ng > 1) pts += 150 * (ng - 1);
     if (name.length) pts += 45 * this.airT;
     else if (this.airT > 1.1) { pts = 60 * this.airT; name.push('Luft'); }

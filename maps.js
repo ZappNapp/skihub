@@ -33,7 +33,7 @@ const defs = {
   },
   freestyle: {
     name: 'Freestyle', tag: 'Triks', length: 960, slope: 0.185, waves: [], curve: [[7, 0.007, 0]],
-    half: 21, drag: 0.0043, steer: 15, align: 1.5, jump: 4.6, treeSeed: 37,
+    half: 21, drag: 0.0043, steer: 17, align: 1.5, jump: 4.6, treeSeed: 37,
     sky: { top: '#3f7fc4', low: '#ffe2bd', sun: '#ffe9c4', sunPos: [0.7, 0.42, -0.3], hemi: '#c4d5ee', fog: '#ecdfd2' },
     medals: [9000, 5000, 2000], timed: false,
   },

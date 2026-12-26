@@ -1,16 +1,16 @@
 // Game loop, controls, camera, sound and menus.
 import * as THREE from './three.module.min.js';
-import { buildMap, mapInfo, clamp } from './maps.js';
-import { Skier, GRABS, AXES } from './physics.js';
-import { World } from './world.js';
-import { Rider } from './rider.js';
+import { buildMap, mapInfo, clamp } from './maps.js?v=2';
+import { Skier, GRABS, AXES } from './physics.js?v=2';
+import { World } from './world.js?v=2';
+import { Rider } from './rider.js?v=2';
 
 const $ = q => document.querySelector(q), $$ = q => [...document.querySelectorAll(q)];
 const touch = matchMedia('(pointer:coarse)').matches || navigator.maxTouchPoints > 1 && !matchMedia('(pointer:fine)').matches;
 document.body.classList.toggle('touch', touch);
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('#c'), antialias: true, powerPreference: 'high-performance' });
-renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.12;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 let ratio = Math.min(devicePixelRatio || 1, touch ? 1.6 : 2);
 const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(62, 1, 0.1, 5000);
@@ -50,6 +50,7 @@ const audio = {
 };
 
 /* ---------- controls ---------- */
+const tw = { x: 0, y: 0 };                                         // moves the skis in the air
 const keys = new Set(), held = new Set();                          // held = trick buttons on screen
 const ptr = { steerId: null, sx: 0, sy: 0, steer: 0, jumpId: null, brakeId: null };
 const KEY = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowUp: 'front', KeyW: 'front', ArrowDown: 'back', KeyS: 'back', KeyE: 'cork', KeyQ: 'bio', KeyF: 'flat', KeyB: 'butter', KeyJ: 'safety', KeyK: 'mute', KeyL: 'japan', KeyI: 'tail', Space: 'jump' };
@@ -59,7 +60,7 @@ addEventListener('keydown', e => {
   if (KEY[e.code] && state === 'play') { keys.add(KEY[e.code]); e.preventDefault(); }
 });
 addEventListener('keyup', e => { if (KEY[e.code]) keys.delete(KEY[e.code]); });
-const letGo = () => { keys.clear(); held.clear(); $$('.trick').forEach(b => b.classList.remove('on')); $('#brake').classList.remove('on'); Object.assign(ptr, { steerId: null, jumpId: null, brakeId: null, steer: 0 }); $('#stick').hidden = true; };
+const letGo = () => { keys.clear(); held.clear(); $$('.trick').forEach(b => b.classList.remove('on')); $('#brake').classList.remove('on'); Object.assign(ptr, { steerId: null, jumpId: null, brakeId: null, steer: 0, ty: 0 }); tw.x = tw.y = 0; $('#stick').hidden = true; };
 addEventListener('blur', () => { letGo(); if (state === 'play') pause(true); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') pause(true); });
 
@@ -74,13 +75,22 @@ canvas.addEventListener('pointerdown', e => {
   } else if (ptr.jumpId === null) ptr.jumpId = e.pointerId;
 });
 addEventListener('pointermove', e => {
-  if (e.pointerId !== ptr.steerId || e.pointerType === 'mouse') return;
+  if (e.pointerType === 'mouse') { if (state === 'play') { tw.x = clamp(tw.x + (e.movementX || 0) / 130, -1, 1); tw.y = clamp(tw.y + (e.movementY || 0) / 130, -1, 1); } return; }
+  // slide the thumb from one trick button to the next without lifting it
+  const from = $$('.trick').find(b => b._p === e.pointerId);
+  if (from) {
+    const to = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.trick');
+    if (to && to !== from && to._p == null) { from._p = null; held.delete(from.dataset.t); to._p = e.pointerId; held.add(to.dataset.t); }
+    return;
+  }
+  if (e.pointerId !== ptr.steerId) return;
+  const dy = clamp((e.clientY - ptr.sy) / 60, -1, 1); ptr.ty = Math.abs(dy) < 0.15 ? 0 : dy;
   const dx = clamp((e.clientX - ptr.sx) / 52, -1, 1);
   ptr.steer = Math.abs(dx) < 0.08 ? 0 : dx;
-  $('#stick').firstElementChild.style.transform = `translateX(${dx * 40}px)`;
+  $('#stick').firstElementChild.style.transform = `translate(${dx * 40}px,${dy * 40}px)`;
 });
 const up = e => {
-  if (e.pointerId === ptr.steerId && e.pointerType !== 'mouse') { ptr.steerId = null; ptr.steer = 0; $('#stick').hidden = true; }
+  if (e.pointerId === ptr.steerId && e.pointerType !== 'mouse') { ptr.steerId = null; ptr.steer = ptr.ty = 0; $('#stick').hidden = true; }
   if (e.pointerId === ptr.jumpId) ptr.jumpId = null;
   if (e.pointerId === ptr.brakeId) { ptr.brakeId = null; $('#brake').classList.remove('on'); }
   $$('.trick').forEach(b => { if (b._p === e.pointerId) { b._p = null; b.classList.remove('on'); held.delete(b.dataset.t); } });
@@ -107,6 +117,7 @@ function readInput() {
     butter: map.id === 'freestyle' && on('butter'),
     axis: Object.keys(AXES).find(on) || null,
     grab: Object.keys(GRABS).find(on) || null,
+    twX: tw.x, twY: clamp(tw.y + (ptr.ty || 0), -1, 1),
   };
 }
 
@@ -114,7 +125,7 @@ function readInput() {
 function load(id) {
   if (map?.id !== id) {
     world?.dispose();
-    map = buildMap(id); world = new World(scene, map, touch);
+    map = buildMap(id); world = new World(scene, map, touch, renderer);
   }
   if (!rider) rider = new Rider(scene);
   s = new Skier(map, onEvent);
@@ -228,6 +239,7 @@ function frame(now) {
 function tick(dt, draw = true) {
   if (state === 'paused') { audio.update(s, false); if (draw) renderer.render(scene, cam); return; }
   clock += dt;
+  if (s.mode !== 'air') tw.x = tw.y = 0; else { tw.x *= Math.exp(-1.6 * dt); tw.y *= Math.exp(-1.6 * dt); }
   if (state === 'play' || state === 'over') {
     if (countdown > 0) {
       countdown -= dt;
